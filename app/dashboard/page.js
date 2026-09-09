@@ -61,6 +61,17 @@ export default function Dashboard() {
         <a href="/messages" className="card stat"><div className="num">{stats.unread}</div><div className="lbl">Okunmamış mesaj</div></a>
       </div>
 
+      <a href="/yuk" className="list-item" style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+        <span style={{ fontSize: 22 }}>📋</span>
+        <span style={{ flex: 1 }}>
+          <strong style={{ fontSize: 15 }}>Proje Yük Listesi</strong>
+          <div className="muted" style={{ marginTop: 2 }}>
+            Cihaz kütüphanesi, mahal bazlı yük listeleri ve standart Excel çıktısı
+          </div>
+        </span>
+        <span className="muted" style={{ fontSize: 20 }}>›</span>
+      </a>
+
       <a href="/reports/new" className="btn" style={{ marginBottom: 12 }}>＋ Fotoğraftan yeni rapor</a>
       <div style={{ display: 'flex', gap: 10, marginBottom: 24 }}>
       <button className="btn secondary" disabled={sumBusy || !reports.length} onClick={getSummary}>
