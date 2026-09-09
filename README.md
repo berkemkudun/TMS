@@ -133,6 +133,68 @@ eski projelerin Excel çıktıları bozulmaz.
 **Ayarlar → Veri yedeği** ile cihaz kütüphanesi, mahaller, şablonlar ve tüm projeler tek bir
 JSON dosyasına aktarılır; aynı ekrandan geri yüklenir.
 
+## Teklif Formu
+
+Aynı proje hem **yük listesi** hem **teklif formu** üretir — mahaller ve cihazlar ortaktır,
+teklife yalnızca fiyat bilgisi eklenir.
+
+### Kurulum
+
+Supabase → **SQL Editor** → `update-v8.sql` çalıştırın. Cihazlara fiyat alanları,
+projelere teklif alanları ve firma künyesi tablosu eklenir.
+
+### Fiyatlar nereden gelir?
+
+1. **Cihaz kütüphanesi** — her cihazın satış fiyatı, para birimi, maliyeti ve tedarikçi
+   iskontosu tanımlanır. Teklifte varsayılan olarak bu fiyat kullanılır.
+2. **Proje satırı** — Teklif sekmesindeki tabloda satırın fiyatını yazarak yalnızca o proje
+   için değiştirebilirsiniz; kütüphanedeki fiyat değişmez.
+3. **Genel fiyat farkı** — Teklif ayarlarındaki yüzde tüm birim fiyatlara uygulanır.
+
+Fiyat da cihazın anlık görüntüsüne (snapshot) dondurulur: kütüphanedeki zam **eski
+teklifleri değiştirmez**.
+
+### Teklif formunda neler var?
+
+- Müşteri adı, **TEKLİF FORMU** başlığı, firma şubeleri ve proje künyesi (ad, adres,
+  açıklama, tarih, teklif no)
+- `PROJECT DETAILS` bandı, ardından **mahal bazlı gruplar**:
+  MODEL · BRAND · DESCRIPTION · IMAGE · TYPE · QTY. · PRICE · TOTAL PRICE
+- Her grubun sonunda **ARA TOPLAM**, en altta **mahal bazlı özet**,
+  **PROJE GENEL TOPLAMI KDV HARİÇ**, **KDV** ve **GENEL TOPLAM**
+- Ödeme koşulları ve notlar
+- Fotoğraflar IMAGE sütununa gömülür
+
+Bütün toplamlar **canlı Excel formülüdür** — müşteriyle görüşürken adet veya fiyatı Excel’de
+değiştirdiğinizde ara toplamlar ve genel toplam kendiliğinden güncellenir.
+
+### Maliyet ve kârlılık
+
+**Teklif + maliyet dökümü** düğmesi, teklife ayrıca **MALİYET & KÂRLILIK** sayfası ekler:
+satır bazında birim satış/maliyet, satış ve maliyet toplamı, kâr, kârlılık yüzdesi ve
+kur girildiyse ₺ karşılığı. Bu sayfa yalnızca iç kullanım içindir; müşteriye gönderilecek
+dosyada **Teklif formu** düğmesini kullanın.
+
+### Hizmet kalemleri
+
+Mühendislik, montaj, programlama gibi cihaz olmayan kalemler **+ Hizmet kalemi** ile
+eklenir. Kütüphaneye yazılmaz, yalnızca o projede kalır ve teklifte normal satır gibi görünür.
+
+## Excel’den ürün içe aktarma
+
+**Cihaz Kütüphanesi → ⬆ Excel’den içe aktar** ile mevcut yük listesi veya teklif
+dosyalarınızdaki ürünler kütüphaneye alınır:
+
+- Sayfa, başlık satırı ve sütun anlamları otomatik bulunur; yanlış eşleşeni açılır menüden
+  düzeltirsiniz, liste anında yeniden okunur.
+- Marka + model eşleşen ürünler **kütüphanede** olarak işaretlenir ve varsayılan olarak
+  seçilmez — mükerrer kayıt oluşmaz.
+- Fiyat sütunu varsa para birimi hücre biçiminden anlaşılır (€, $, ₺, £).
+- Ara toplam, ödeme koşulu gibi ürün olmayan satırlar elenir.
+
+Dosya 4 MB’ı aşıyorsa (Vercel istek sınırı) bir kopyasından fotoğrafları silip yükleyin —
+içe aktarma için fotoğraflar gerekmez.
+
 ## Vercel'e dağıtım
 
 Modül Vercel'in sunucusuz fonksiyon sınırlarına göre ayarlanmıştır:

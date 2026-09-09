@@ -1,7 +1,10 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { Field, Alert, Spinner } from '../ui';
-import { PHASES, DEFAULT_CATEGORIES, emptyDevice, devicePowerW, deviceCurrentA, dimensionsText, supplyText, loadText } from '../../../lib/yuk/model';
+import {
+  PHASES, DEFAULT_CATEGORIES, CURRENCIES, emptyDevice, devicePowerW, deviceCurrentA,
+  dimensionsText, supplyText, loadText, money, num,
+} from '../../../lib/yuk/model';
 import { uploadDevicePhoto, friendlyError } from '../../../lib/yuk/store';
 
 /** Cihaz ekleme / düzenleme formu. */
@@ -149,6 +152,48 @@ export default function DeviceForm({ value, brands = [], categories = [], onChan
         </div>
         <div className="yk-hint">
           Bu iki alan Excel’e yazılan metinlerdir. Boş bırakılırsa yukarıdaki sayısal değerlerden üretilir.
+        </div>
+      </div>
+
+      <div className="yk-card" style={{ background: 'var(--yk-panel2)', marginBottom: 12 }}>
+        <div className="yk-card-h">💶 Fiyat<span className="grow" /></div>
+        <div className="yk-row">
+          <Field label="Para birimi" style={{ flex: '1 1 130px' }}>
+            <select className="yk-sel" value={d.currency || 'EUR'} onChange={set('currency')}>
+              {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.symbol} {c.label}</option>)}
+            </select>
+          </Field>
+          <Field label="Satış fiyatı" style={{ flex: '1 1 130px' }}>
+            <input className="yk-in" inputMode="decimal" value={d.list_price ?? ''} onChange={set('list_price')} placeholder="330" />
+          </Field>
+          <Field label="Maliyet" style={{ flex: '1 1 130px' }}>
+            <input className="yk-in" inputMode="decimal" value={d.cost_price ?? ''} onChange={set('cost_price')} placeholder="237.60" />
+          </Field>
+          <Field label="Tedarikçi iskontosu (%)" style={{ flex: '1 1 150px' }}>
+            <input className="yk-in" inputMode="decimal"
+              value={d.supplier_discount === null || d.supplier_discount === undefined || d.supplier_discount === ''
+                ? '' : Math.round(Number(d.supplier_discount) * 1000) / 10}
+              onChange={(e) => {
+                const v = e.target.value;
+                setV('supplier_discount', v === '' ? null : Number(String(v).replace(',', '.')) / 100);
+              }}
+              placeholder="28" />
+          </Field>
+          <Field label="Tedarikçi" style={{ flex: '1 1 160px' }}>
+            <input className="yk-in" value={d.supplier || ''} onChange={set('supplier')} placeholder="Distribütör" />
+          </Field>
+        </div>
+        <div className="yk-hint">
+          Satış fiyatı teklifin <b>PRICE</b> sütununa yazılır. Maliyet boşsa satış fiyatına
+          tedarikçi iskontosu uygulanarak hesaplanır — kârlılık dökümü bu değere göre çıkar.
+          {(() => {
+            const list = num(d.list_price), cost = num(d.cost_price), disc = num(d.supplier_discount);
+            const eff = cost !== null ? cost : (list !== null && disc !== null ? list * (1 - disc) : null);
+            if (list === null || eff === null) return null;
+            const kar = list - eff;
+            return <> {' '}Bu cihazda kâr: <b>{money(kar, d.currency)}</b>
+              {list > 0 ? <> (%{(kar / list * 100).toFixed(1)})</> : null}.</>;
+          })()}
         </div>
       </div>
 

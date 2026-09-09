@@ -8,11 +8,11 @@ import { Modal, Field, Alert, Spinner, Empty, Confirm, useToast, tr, wattText } 
 import {
   getProject, updateProject, listRooms, createRoom, updateRoom, deleteRoom,
   listItems, addItem, updateItem, deleteItem, refreshItemSnapshot,
-  listDevices, listLocations, listTemplates, friendlyError,
+  listDevices, listLocations, listTemplates, addServiceItem, getCompany, friendlyError,
 } from '../../../../lib/yuk/store';
 import {
-  computeProject, snapshotDiff, FIELD_LABELS, dimensionsText, supplyText, loadText,
-  devicePowerW, isPassive, deviceTitle,
+  computeProject, computeQuote, snapshotDiff, FIELD_LABELS, dimensionsText, supplyText, loadText,
+  devicePowerW, isPassive, deviceTitle, money, CURRENCIES, unitPriceOf, num,
 } from '../../../../lib/yuk/model';
 import { defaultSpec } from '../../../../lib/yuk/excelSpec';
 
@@ -37,18 +37,24 @@ export default function ProjectDetail() {
   const [delRoom, setDelRoom] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [quoteSettings, setQuoteSettings] = useState(null);
+  const [serviceModal, setServiceModal] = useState(null);
+  const [company, setCompany] = useState(null);
+  const [quoting, setQuoting] = useState(false);
   const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true); setErr('');
     try {
-      const [p, r, i, d, l, t] = await Promise.all([
+      const [p, r, i, d, l, t, co] = await Promise.all([
         getProject(id), listRooms(id), listItems(id),
         listDevices(true).catch(() => []),
         listLocations().catch(() => []),
         listTemplates().catch(() => []),
+        getCompany().catch(() => null),
       ]);
       setProject(p); setRooms(r); setItems(i); setDevices(d); setLocations(l); setTemplates(t);
+      setCompany(co);
     } catch (e) {
       setErr(friendlyError(e, 'Proje yüklenemedi'));
     } finally { setLoading(false); }
@@ -58,6 +64,11 @@ export default function ProjectDetail() {
   const { byRoom, byDevice, totals } = useMemo(
     () => computeProject(rooms, items), [rooms, items]
   );
+
+  const quote = useMemo(() => computeQuote(rooms, items, {
+    markup: project?.markup, vatRate: project?.vat_rate,
+    currency: project?.currency || 'EUR', fxRate: project?.fx_rate,
+  }), [rooms, items, project]);
 
   const deviceMap = useMemo(() => {
     const m = new Map();
@@ -182,6 +193,77 @@ export default function ProjectDetail() {
     } finally { setExporting(false); }
   }
 
+  async function exportQuote(showInternal) {
+    setQuoting(true);
+    try {
+      const res = await fetch('/api/yuk/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: id, showInternal: !!showInternal }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.error || 'Teklif üretilemedi');
+      }
+      const uyari = res.headers.get('X-Yuk-Uyari');
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = cd.match(/filename="?([^"]+)"?/);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = m?.[1] || 'teklif.xlsx';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast.show(uyari ? `Teklif indirildi — ${uyari}.` : 'Teklif indirildi.', uyari ? 'er' : 'ok');
+    } catch (e) {
+      toast.show(e.message, 'er');
+    } finally { setQuoting(false); }
+  }
+
+  async function saveQuoteSettings() {
+    try {
+      const q = quoteSettings;
+      await updateProject(id, {
+        customer_title: q.customer_title || '', project_address: q.project_address || '',
+        quote_no: q.quote_no || '', quote_date: q.quote_date || null,
+        currency: q.currency || 'EUR',
+        vat_rate: q.vat_rate === '' || q.vat_rate === null ? 0 : Number(q.vat_rate) / 100,
+        markup: q.markup === '' || q.markup === null ? 0 : Number(q.markup) / 100,
+        fx_rate: q.fx_rate === '' || q.fx_rate === null ? null : Number(String(q.fx_rate).replace(',', '.')),
+        payment_terms: q.payment_terms || '', quote_notes: q.quote_notes || '',
+      });
+      setQuoteSettings(null); await load();
+      toast.show('Teklif ayarları kaydedildi.');
+    } catch (e) { toast.show(friendlyError(e, 'Kaydedilemedi'), 'er'); }
+  }
+
+  /** Satırın birim fiyatını değiştirir (kütüphaneye dokunmaz). */
+  async function setPrice(item, value) {
+    const v = value === '' ? null : Number(String(value).replace(',', '.'));
+    setItems((s) => s.map((i) => (i.id === item.id ? { ...i, unit_price: v } : i)));
+    try { await updateItem(item.id, { unit_price: Number.isFinite(v) ? v : null }); }
+    catch (e) { toast.show(friendlyError(e), 'er'); load(); }
+  }
+
+  async function addService() {
+    const m = serviceModal;
+    if (!m?.title?.trim() || !m.roomId) return;
+    try {
+      await addServiceItem({
+        projectId: id, roomId: m.roomId,
+        title: m.title.trim(), description: m.description || '',
+        category: m.category || 'Hizmet',
+        qty: Number(m.qty) || 1,
+        price: m.price === '' || m.price === undefined ? null : Number(String(m.price).replace(',', '.')),
+        cost: m.cost === '' || m.cost === undefined ? null : Number(String(m.cost).replace(',', '.')),
+        currency: project?.currency || 'EUR',
+        sortOrder: items.filter((i) => i.room_id === m.roomId).length,
+      });
+      setServiceModal(null); await load();
+      toast.show('Hizmet kalemi eklendi.');
+    } catch (e) { toast.show(friendlyError(e, 'Eklenemedi'), 'er'); }
+  }
+
   async function saveProject() {
     try {
       await updateProject(id, {
@@ -225,8 +307,11 @@ export default function ProjectDetail() {
       actions={<>
         <a className="yk-btn gh" href="/yuk/projeler">← Projeler</a>
         <button className="yk-btn gh" onClick={() => setEditProject({ ...project })}>Düzenle</button>
-        <button className="yk-btn" disabled={exporting || !items.length} onClick={exportExcel}>
-          {exporting ? <><Spinner /> Hazırlanıyor…</> : '⬇ Excel’e aktar'}
+        <button className="yk-btn gh" disabled={exporting || !items.length} onClick={exportExcel}>
+          {exporting ? <><Spinner /> …</> : '⬇ Yük listesi'}
+        </button>
+        <button className="yk-btn" disabled={quoting || !items.length} onClick={() => exportQuote(false)}>
+          {quoting ? <><Spinner /> Hazırlanıyor…</> : '⬇ Teklif formu'}
         </button>
       </>}
     >
@@ -258,6 +343,7 @@ export default function ProjectDetail() {
         <button className={tab === 'mahal' ? 'on' : ''} onClick={() => setTab('mahal')}>Mahal bazlı</button>
         <button className={tab === 'cihaz' ? 'on' : ''} onClick={() => setTab('cihaz')}>Cihaz bazlı</button>
         <button className={tab === 'ozet' ? 'on' : ''} onClick={() => setTab('ozet')}>Özet</button>
+        <button className={tab === 'teklif' ? 'on' : ''} onClick={() => setTab('teklif')}>Teklif</button>
         <button className={tab === 'excel' ? 'on' : ''} onClick={() => setTab('excel')}>Excel önizleme</button>
       </div>
 
@@ -410,6 +496,29 @@ export default function ProjectDetail() {
       {/* ── ÖZET ── */}
       {tab === 'ozet' && <Summary project={project} byRoom={byRoom} byDevice={byDevice} totals={totals} />}
 
+      {/* ── TEKLİF ── */}
+      {tab === 'teklif' && (
+        <QuoteTab
+          project={project} quote={quote} company={company} rooms={rooms} busy={quoting}
+          onSettings={() => setQuoteSettings({
+            customer_title: project.customer_title || project.client || '',
+            project_address: project.project_address || project.boat || '',
+            quote_no: project.quote_no || '',
+            quote_date: project.quote_date || new Date().toISOString().slice(0, 10),
+            currency: project.currency || 'EUR',
+            vat_rate: Math.round((Number(project.vat_rate ?? 0.2)) * 1000) / 10,
+            markup: Math.round((Number(project.markup ?? 0)) * 1000) / 10,
+            fx_rate: project.fx_rate ?? '',
+            payment_terms: project.payment_terms || '',
+            quote_notes: project.quote_notes || '',
+          })}
+          onService={() => setServiceModal({ roomId: rooms[0]?.id, qty: 1, category: 'Hizmet' })}
+          onPrice={setPrice}
+          onRemove={removeItem}
+          onExport={exportQuote}
+        />
+      )}
+
       {/* ── EXCEL ÖNİZLEME ── */}
       {tab === 'excel' && (
         <>
@@ -542,6 +651,109 @@ export default function ProjectDetail() {
         onMove={async (roomId) => { await moveItem(detail, roomId); setDetail(null); }}
         onRefresh={async () => { await refreshOne(detail); setDetail(null); }}
         onNote={async (note) => { await updateItem(detail.id, { note }); await load(); }} />
+
+      <Modal open={!!quoteSettings} wide title="Teklif ayarları" onClose={() => setQuoteSettings(null)}
+        footer={<>
+          <button className="yk-btn gh" onClick={() => setQuoteSettings(null)}>Vazgeç</button>
+          <button className="yk-btn" onClick={saveQuoteSettings}>Kaydet</button>
+        </>}>
+        {quoteSettings && (() => {
+          const set = (k) => (e) => setQuoteSettings((s) => ({ ...s, [k]: e.target.value }));
+          return (
+            <>
+              <div className="yk-row">
+                <Field label="Teklif başlığındaki müşteri adı" style={{ flex: 2 }}
+                  hint="Teklifin sol üstünde büyük punto ile görünür.">
+                  <input className="yk-in" value={quoteSettings.customer_title} onChange={set('customer_title')}
+                    placeholder="ARES YATÇILIK" />
+                </Field>
+                <Field label="Teklif no" style={{ flex: 1 }}>
+                  <input className="yk-in" value={quoteSettings.quote_no} onChange={set('quote_no')} placeholder="TKF-2026-014" />
+                </Field>
+                <Field label="Teklif tarihi" style={{ flex: 1 }}>
+                  <input className="yk-in" type="date" value={quoteSettings.quote_date || ''} onChange={set('quote_date')} />
+                </Field>
+              </div>
+              <Field label="Proje adresi">
+                <input className="yk-in" value={quoteSettings.project_address} onChange={set('project_address')} />
+              </Field>
+              <div className="yk-row">
+                <Field label="Para birimi" style={{ flex: 1 }}>
+                  <select className="yk-sel" value={quoteSettings.currency} onChange={set('currency')}>
+                    {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.symbol} {c.label}</option>)}
+                  </select>
+                </Field>
+                <Field label="KDV (%)" style={{ flex: 1 }}>
+                  <input className="yk-in" inputMode="decimal" value={quoteSettings.vat_rate} onChange={set('vat_rate')} />
+                </Field>
+                <Field label="Genel fiyat farkı (%)" style={{ flex: 1 }}
+                  hint="Tüm birim fiyatlara uygulanır.">
+                  <input className="yk-in" inputMode="decimal" value={quoteSettings.markup} onChange={set('markup')} placeholder="0" />
+                </Field>
+                <Field label="Kur (1 birim = ? ₺)" style={{ flex: 1 }}
+                  hint="Sadece iç maliyet dökümünde kullanılır.">
+                  <input className="yk-in" inputMode="decimal" value={quoteSettings.fx_rate} onChange={set('fx_rate')} placeholder="47,50" />
+                </Field>
+              </div>
+              <Field label="Ödeme koşulları" hint="Teklifin altına olduğu gibi yazılır.">
+                <textarea className="yk-ta" value={quoteSettings.payment_terms} onChange={set('payment_terms')}
+                  placeholder={'ÖDEME:\n  - %80 SÖZLEŞME İMZASINDA PEŞİN\n  - %20 ÜRÜN TESLİMİNDE'} />
+              </Field>
+              <Field label="Notlar">
+                <textarea className="yk-ta" style={{ minHeight: 60 }} value={quoteSettings.quote_notes} onChange={set('quote_notes')} />
+              </Field>
+            </>
+          );
+        })()}
+      </Modal>
+
+      <Modal open={!!serviceModal} title="Hizmet / manuel kalem ekle" onClose={() => setServiceModal(null)}
+        footer={<>
+          <button className="yk-btn gh" onClick={() => setServiceModal(null)}>Vazgeç</button>
+          <button className="yk-btn" disabled={!serviceModal?.title?.trim() || !serviceModal?.roomId} onClick={addService}>Ekle</button>
+        </>}>
+        {serviceModal && (() => {
+          const set = (k) => (e) => setServiceModal((s) => ({ ...s, [k]: e.target.value }));
+          return (
+            <>
+              <div className="yk-alert">
+                Mühendislik, montaj, programlama gibi cihaz olmayan kalemler için. Kütüphaneye eklenmez,
+                yalnızca bu projede kalır.
+              </div>
+              <div className="yk-row">
+                <Field label="Grup / mahal" style={{ flex: 1 }}>
+                  <select className="yk-sel" value={serviceModal.roomId || ''} onChange={set('roomId')}>
+                    {rooms.map((r2) => <option key={r2.id} value={r2.id}>{r2.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="Kod / başlık *" style={{ flex: 1 }}>
+                  <input className="yk-in" autoFocus value={serviceModal.title || ''} onChange={set('title')} placeholder="TMS_01" />
+                </Field>
+              </div>
+              <Field label="Açıklama">
+                <textarea className="yk-ta" style={{ minHeight: 60 }} value={serviceModal.description || ''}
+                  onChange={set('description')}
+                  placeholder="Saha süpervizyonu, dokümantasyon, devreye alma ve programlama" />
+              </Field>
+              <div className="yk-row">
+                <Field label="Tip" style={{ flex: 2 }}>
+                  <input className="yk-in" value={serviceModal.category || ''} onChange={set('category')}
+                    placeholder="SOFTWARE DESIGN & PROGRAMMING" />
+                </Field>
+                <Field label="Adet" style={{ flex: '0 0 90px' }}>
+                  <input className="yk-in" inputMode="numeric" value={serviceModal.qty ?? 1} onChange={set('qty')} />
+                </Field>
+                <Field label="Birim fiyat" style={{ flex: 1 }}>
+                  <input className="yk-in" inputMode="decimal" value={serviceModal.price ?? ''} onChange={set('price')} placeholder="30000" />
+                </Field>
+                <Field label="Maliyet" style={{ flex: 1 }}>
+                  <input className="yk-in" inputMode="decimal" value={serviceModal.cost ?? ''} onChange={set('cost')} />
+                </Field>
+              </div>
+            </>
+          );
+        })()}
+      </Modal>
 
       <Confirm open={!!delRoom} danger title="Mahal silinsin mi?"
         body={<><b>{delRoom?.name}</b> mahali ve içindeki tüm cihaz satırları silinecek.</>}
@@ -747,5 +959,165 @@ function ItemDetail({ item, stale, rooms, onClose, onMove, onRefresh, onNote }) 
         </Field>
       </div>
     </Modal>
+  );
+}
+
+/* ───────────────── Teklif sekmesi ───────────────── */
+
+function QuoteTab({ project, quote, company, rooms, busy, onSettings, onService, onPrice, onRemove, onExport }) {
+  const cur = project?.currency || 'EUR';
+  const t = quote.totals;
+  const hasRooms = rooms.length > 0;
+
+  return (
+    <>
+      <div className="yk-row" style={{ marginBottom: 14 }}>
+        <button className="yk-btn gh" onClick={onSettings}>⚙ Teklif ayarları</button>
+        <button className="yk-btn gh" disabled={!hasRooms} onClick={onService}>+ Hizmet kalemi</button>
+        <span style={{ flex: 1 }} />
+        <button className="yk-btn gh" disabled={busy} onClick={() => onExport(true)}
+          title="Teklife maliyet ve kârlılık sayfası da eklenir">
+          ⬇ Teklif + maliyet dökümü
+        </button>
+        <button className="yk-btn" disabled={busy} onClick={() => onExport(false)}>
+          {busy ? <><Spinner /> Hazırlanıyor…</> : '⬇ Teklif formu'}
+        </button>
+      </div>
+
+      {!!t.missingPrice && (
+        <div className="yk-alert wn">
+          <b>{t.missingPrice} kalemin</b> fiyatı girilmemiş; genel toplama dâhil edilmedi.
+          Aşağıdaki tablodan satır fiyatını yazabilir ya da cihaz kütüphanesinden liste fiyatını
+          tanımlayabilirsiniz.
+        </div>
+      )}
+
+      <div className="yk-grid yk-g4" style={{ marginBottom: 16 }}>
+        <div className="yk-stat">
+          <div className="k">Ara toplam (KDV hariç)</div>
+          <div className="v" style={{ fontSize: 22 }}>{money(t.subtotal, cur)}</div>
+          <div className="n">{t.lines} kalem · {t.qty} adet</div>
+        </div>
+        <div className="yk-stat">
+          <div className="k">KDV (%{Math.round((t.vatRate || 0) * 100)})</div>
+          <div className="v" style={{ fontSize: 22 }}>{money(t.vat, cur)}</div>
+          <div className="n">{t.markup ? `fiyat farkı %${(t.markup * 100).toFixed(1)}` : 'fiyat farkı yok'}</div>
+        </div>
+        <div className="yk-stat">
+          <div className="k">Genel toplam</div>
+          <div className="v" style={{ fontSize: 22 }}>{money(t.grand, cur)}</div>
+          <div className="n">{t.subtotalLocal ? `≈ ${money(t.subtotalLocal, 'TRY', 0)} (KDV hariç)` : 'kur girilmedi'}</div>
+        </div>
+        <div className="yk-stat">
+          <div className="k">Kârlılık</div>
+          <div className="v" style={{ fontSize: 22 }}>
+            {t.cost > 0 ? `%${(t.margin * 100).toFixed(1)}` : '—'}
+          </div>
+          <div className="n">{t.cost > 0 ? `kâr ${money(t.profit, cur)}` : 'maliyet girilmemiş'}</div>
+        </div>
+      </div>
+
+      {!quote.groups.length ? (
+        <div className="yk-card">
+          <Empty icon="🧾" title="Teklifte kalem yok">
+            Mahal ekleyip cihaz atadığınızda teklif otomatik oluşur.
+          </Empty>
+        </div>
+      ) : (
+        <>
+          {quote.groups.map((g) => (
+            <div className="yk-card" key={g.room.id} style={{ marginBottom: 14 }}>
+              <div className="yk-card-h">
+                <span>{g.room.name}</span>
+                <span className="grow" />
+                <span className="yk-b">{money(g.total, cur)}</span>
+              </div>
+              <div className="yk-tw">
+                <table className="yk-t">
+                  <thead>
+                    <tr>
+                      <th>Model</th><th>Marka</th><th>Açıklama</th><th>Tip</th>
+                      <th className="ctr" style={{ width: 60 }}>Adet</th>
+                      <th className="num" style={{ width: 140 }}>Birim fiyat</th>
+                      <th className="num" style={{ width: 130 }}>Tutar</th>
+                      <th style={{ width: 50 }}></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {g.lines.map((l) => (
+                      <tr key={l.id}>
+                        <td style={{ fontWeight: 700 }}>
+                          {l.snap.model || '—'}
+                          {l.is_service && <span className="yk-b mu" style={{ marginLeft: 6 }}>hizmet</span>}
+                        </td>
+                        <td>{l.snap.brand || '—'}</td>
+                        <td style={{ maxWidth: 320, color: 'var(--yk-muted)' }}>{l.snap.name}</td>
+                        <td>{l.snap.category && <span className="yk-b mu">{l.snap.category}</span>}</td>
+                        <td className="ctr">{l.qty}</td>
+                        <td className="num">
+                          <input className="yk-in" style={{ padding: '4px 8px', textAlign: 'right' }}
+                            inputMode="decimal"
+                            defaultValue={l.basePrice ?? ''}
+                            placeholder={l.basePrice === null ? 'fiyat yok' : ''}
+                            onBlur={(e) => {
+                              const v = e.target.value.trim();
+                              const curVal = l.basePrice === null ? '' : String(l.basePrice);
+                              if (v !== curVal) onPrice(l, v);
+                            }} />
+                        </td>
+                        <td className="num" style={{ fontWeight: 700 }}>
+                          {l.lineTotal === null ? '—' : money(l.lineTotal, cur)}
+                        </td>
+                        <td><button className="yk-btn dg sm" onClick={() => onRemove(l)}>×</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+
+          <div className="yk-card">
+            <div className="yk-card-h">Mahal bazlı özet</div>
+            <div className="yk-tw" style={{ border: 'none' }}>
+              <table className="yk-t">
+                <tbody>
+                  {quote.groups.map((g) => (
+                    <tr key={g.room.id}>
+                      <td style={{ fontWeight: 600 }}>{g.room.name}</td>
+                      <td className="num">{money(g.total, cur)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr style={{ background: 'var(--yk-panel2)', fontWeight: 800 }}>
+                    <td>PROJE GENEL TOPLAMI KDV HARİÇ</td>
+                    <td className="num">{money(t.subtotal, cur)}</td>
+                  </tr>
+                  {!!t.vatRate && (
+                    <>
+                      <tr><td style={{ color: 'var(--yk-muted)' }}>KDV (%{Math.round(t.vatRate * 100)})</td>
+                        <td className="num">{money(t.vat, cur)}</td></tr>
+                      <tr style={{ background: 'var(--yk-panel2)', fontWeight: 800 }}>
+                        <td>GENEL TOPLAM (KDV DAHİL)</td>
+                        <td className="num">{money(t.grand, cur)}</td></tr>
+                    </>
+                  )}
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {(project?.payment_terms || project?.quote_notes) && (
+        <div className="yk-card">
+          <div className="yk-card-h">Ödeme koşulları ve notlar</div>
+          <div className="yk-hint" style={{ whiteSpace: 'pre-wrap' }}>
+            {[project.payment_terms, project.quote_notes].filter(Boolean).join('\n\n')}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

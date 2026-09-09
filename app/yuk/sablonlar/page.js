@@ -6,7 +6,8 @@ import { Modal, Field, Alert, Spinner, Empty, Confirm, useToast } from '../ui';
 import {
   listTemplates, createTemplate, updateTemplate, deleteTemplate, setDefaultTemplate, friendlyError,
 } from '../../../lib/yuk/store';
-import { ROLES, defaultSpec, fillToCss } from '../../../lib/yuk/excelSpec';
+import { ROLES, defaultSpec, fillToCss, specKind } from '../../../lib/yuk/excelSpec';
+import { quoteSpec } from '../../../lib/yuk/excelQuote';
 
 export default function TemplatesPage() {
   const [rows, setRows] = useState([]);
@@ -41,6 +42,7 @@ export default function TemplatesPage() {
         name: j.spec.name || f.name.replace(/\.[^.]+$/, ''),
         source_filename: f.name,
         spec: j.spec,
+        kind: specKind(j.spec),
       });
     } catch (ex) {
       setErr(ex.message);
@@ -50,25 +52,28 @@ export default function TemplatesPage() {
     }
   }
 
-  function addStandard() {
-    const spec = defaultSpec();
-    setDraft({ name: spec.name, source_filename: '(uygulama ile gelen)', spec });
+  function addStandard(kind = 'yuk') {
+    const spec = kind === 'teklif' ? quoteSpec() : defaultSpec();
+    setDraft({ name: spec.name, source_filename: '(uygulama ile gelen)', spec, kind });
   }
 
   async function saveDraft() {
     setBusy(true);
     try {
+      const kind = draft.kind || specKind(draft.spec);
       const payload = {
         name: draft.name.trim() || 'Şablon',
         source_filename: draft.source_filename || '',
         spec: draft.spec,
+        kind,
       };
       if (draft.id) {
         await updateTemplate(draft.id, payload);
         toast.show('Şablon güncellendi.');
       } else {
-        const created = await createTemplate({ ...payload, is_default: rows.length === 0 });
-        if (rows.length === 0) await setDefaultTemplate(created.id);
+        const sameKind = rows.filter((t) => (t.kind || 'yuk') === kind);
+        const created = await createTemplate({ ...payload, is_default: sameKind.length === 0 });
+        if (sameKind.length === 0) await setDefaultTemplate(created.id, kind);
         toast.show('Şablon kaydedildi.');
       }
       setDraft(null); load();
@@ -90,7 +95,8 @@ export default function TemplatesPage() {
       subtitle="Kendi standart Excel dosyanızı yükleyin; yeni projeler aynı biçimde üretilsin"
       actions={<>
         <input ref={fileRef} type="file" accept=".xlsx,.xlsm" onChange={onFile} style={{ display: 'none' }} />
-        <button className="yk-btn gh" onClick={addStandard}>TMS standardını ekle</button>
+        <button className="yk-btn gh" onClick={() => addStandard('yuk')}>Standart yük listesi</button>
+        <button className="yk-btn gh" onClick={() => addStandard('teklif')}>Standart teklif formu</button>
         <button className="yk-btn" disabled={busy} onClick={() => fileRef.current?.click()}>
           {busy ? <><Spinner /> Okunuyor…</> : '⬆ Örnek Excel yükle'}
         </button>
@@ -112,7 +118,8 @@ export default function TemplatesPage() {
           <Empty icon="📊" title="Henüz şablon yok"
             action={<>
               <button className="yk-btn" onClick={() => fileRef.current?.click()}>⬆ Örnek Excel yükle</button>{' '}
-              <button className="yk-btn gh" onClick={addStandard}>TMS standardını ekle</button>
+              <button className="yk-btn gh" onClick={() => addStandard('yuk')}>Standart yük listesi</button>
+        <button className="yk-btn gh" onClick={() => addStandard('teklif')}>Standart teklif formu</button>
             </>}>
             Mevcut projelerinizden birinin Excel dosyasını yükleyin — biçimi öğrenip aynısını üretelim.
             Şablon eklemezseniz uygulama TMS standart biçimini kullanır.
@@ -124,6 +131,7 @@ export default function TemplatesPage() {
             <div className="yk-card" key={t.id}>
               <div className="yk-card-h">
                 {t.name}
+                <span className="yk-b mu">{(t.kind || 'yuk') === 'teklif' ? 'Teklif' : 'Yük listesi'}</span>
                 {t.is_default && <span className="yk-b ok">Varsayılan</span>}
                 <span className="grow" />
               </div>
@@ -143,7 +151,7 @@ export default function TemplatesPage() {
                 <button className="yk-btn gh sm" onClick={() => setDraft({ ...t })}>Sütunları düzenle</button>
                 {!t.is_default && (
                   <button className="yk-btn gh sm" onClick={async () => {
-                    try { await setDefaultTemplate(t.id); load(); toast.show('Varsayılan şablon değişti.'); }
+                    try { await setDefaultTemplate(t.id, t.kind || 'yuk'); load(); toast.show('Varsayılan şablon değişti.'); }
                     catch (e) { toast.show(friendlyError(e), 'er'); }
                   }}>Varsayılan yap</button>
                 )}

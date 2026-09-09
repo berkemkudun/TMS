@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import YukShell from '../YukShell';
 import DeviceForm from './DeviceForm';
 import { Modal, Alert, Spinner, Empty, Confirm, useToast, useDebounced, tr, wattText } from '../ui';
@@ -7,8 +7,9 @@ import {
   listDevices, createDevice, updateDevice, deleteDevice, archiveDevice, friendlyError,
 } from '../../../lib/yuk/store';
 import {
-  emptyDevice, devicePowerW, deviceCurrentA, dimensionsText, phaseLabel, isPassive,
+  emptyDevice, devicePowerW, deviceCurrentA, dimensionsText, phaseLabel, isPassive, money,
 } from '../../../lib/yuk/model';
+import { ROLES } from '../../../lib/yuk/excelSpec';
 
 export default function DevicesPage() {
   const [devices, setDevices] = useState([]);
@@ -25,6 +26,9 @@ export default function DevicesPage() {
   const [valid, setValid] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDel, setConfirmDel] = useState(null);
+  const [imp, setImp] = useState(null);       // { rows, spec, currency, file, picked }
+  const [impBusy, setImpBusy] = useState(false);
+  const impFile = useRef(null);
   const toast = useToast();
   const qd = useDebounced(q);
 
@@ -91,6 +95,66 @@ export default function DevicesPage() {
     } catch (e) { toast.show(friendlyError(e, 'Silinemedi'), 'er'); }
   }
 
+  /** Excel dosyasını sunucuda çözümleyip ürün adaylarını getirir. */
+  async function onImportFile(e, override) {
+    const f = e?.target?.files?.[0] || imp?.file;
+    if (e?.target) e.target.value = '';
+    if (!f) return;
+    setImpBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', f);
+      if (override) fd.append('override', JSON.stringify(override));
+      const res = await fetch('/api/yuk/import-devices', { method: 'POST', body: fd });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || 'Dosya okunamadı');
+
+      const existing = new Set(devices.map(
+        (d) => `${(d.brand || '').toLocaleUpperCase('tr')}|${(d.model || '').toLocaleUpperCase('tr')}`
+      ));
+      const rows = j.rows.map((r, i) => ({
+        ...r, _i: i,
+        _exists: existing.has(`${(r.brand || '').toLocaleUpperCase('tr')}|${(r.model || '').toLocaleUpperCase('tr')}`),
+      }));
+      setImp({
+        ...j, file: f, rows,
+        picked: new Set(rows.filter((r) => !r._exists).map((r) => r._i)),
+      });
+    } catch (ex) {
+      toast.show(ex.message, 'er');
+    } finally { setImpBusy(false); }
+  }
+
+  /** Seçilen ürünleri kütüphaneye ekler. */
+  async function runImport() {
+    const chosen = imp.rows.filter((r) => imp.picked.has(r._i));
+    if (!chosen.length) return;
+    setImpBusy(true);
+    let added = 0;
+    try {
+      for (const r of chosen) {
+        await createDevice({
+          ...emptyDevice(),
+          brand: r.brand || '', model: r.model || '', name: r.name || '',
+          category: r.category || '',
+          dimensions_text: r.dimensions_text || '',
+          supply_text: r.supply_text || '', load_text: r.load_text || '',
+          list_price: r.list_price ?? null,
+          currency: imp.currency || 'EUR',
+          power_w: r.power_w ?? null, current_a: r.current_a ?? null,
+          phase: r.supply_text || r.load_text ? '1F' : '1F',
+        });
+        added++;
+      }
+      setImp(null);
+      toast.show(`${added} ürün kütüphaneye eklendi.`);
+      load();
+    } catch (e) {
+      toast.show(friendlyError(e, `İçe aktarma ${added}. üründe durdu`), 'er');
+      load();
+    } finally { setImpBusy(false); }
+  }
+
   async function toggleArchive(d) {
     try { await archiveDevice(d.id, !d.archived); load(); }
     catch (e) { toast.show(friendlyError(e), 'er'); }
@@ -105,6 +169,11 @@ export default function DevicesPage() {
           <button className={view === 'table' ? 'on' : ''} onClick={() => setViewP('table')}>Tablo</button>
           <button className={view === 'card' ? 'on' : ''} onClick={() => setViewP('card')}>Kart</button>
         </div>
+        <input ref={impFile} type="file" accept=".xlsx,.xlsm" style={{ display: 'none' }}
+          onChange={(e) => onImportFile(e)} />
+        <button className="yk-btn gh" disabled={impBusy} onClick={() => impFile.current?.click()}>
+          {impBusy ? <><Spinner /> Okunuyor…</> : '⬆ Excel’den içe aktar'}
+        </button>
         <button className="yk-btn" onClick={openNew}>+ Yeni cihaz</button>
       </>}
     >
@@ -230,6 +299,100 @@ export default function DevicesPage() {
         {draft && (
           <DeviceForm value={draft} brands={brands} categories={cats}
             onChange={setDraft} onValidChange={setValid} />
+        )}
+      </Modal>
+
+      {/* Excel'den ürün içe aktarma */}
+      <Modal open={!!imp} wide title="Excel’den ürün içe aktar" onClose={() => setImp(null)}
+        footer={<>
+          <span className="yk-hint" style={{ marginRight: 'auto' }}>
+            {imp ? `${imp.picked.size} / ${imp.rows.length} ürün seçili` : ''}
+          </span>
+          <button className="yk-btn gh" onClick={() => setImp(null)}>Vazgeç</button>
+          <button className="yk-btn" disabled={!imp?.picked.size || impBusy} onClick={runImport}>
+            {impBusy ? <><Spinner /> Ekleniyor…</> : 'Seçilenleri ekle'}
+          </button>
+        </>}>
+        {imp && (
+          <>
+            <div className="yk-alert">
+              <b>{imp.file?.name}</b> · sayfa <b>{imp.spec.sheetName}</b> ·
+              başlık {imp.spec.headerRow}. satırda · para birimi <b>{imp.currency}</b>.
+              Zaten kütüphanede olan ürünlerin işareti kaldırıldı.
+            </div>
+
+            <div className="yk-lbl">Sütun eşlemesi</div>
+            <div className="yk-hint" style={{ marginBottom: 8 }}>
+              Yanlış eşleşen bir sütun varsa değiştirin; liste yeniden okunur.
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+              {imp.spec.columns.map((c) => (
+                <div key={c.index} style={{ minWidth: 170 }}>
+                  <div className="yk-hint" style={{ marginBottom: 3 }}>
+                    {String.fromCharCode(65 + (c.index % 26))} · {c.header || '(boş)'}
+                  </div>
+                  <select className="yk-sel" style={{ padding: '5px 8px' }} value={c.role}
+                    onChange={(e) => {
+                      const override = {};
+                      for (const x of imp.spec.columns) {
+                        if (x.role !== 'none') override[x.role] = x.index;
+                      }
+                      // eski rolü bırak, yenisini bu sütuna ata
+                      if (c.role !== 'none') delete override[c.role];
+                      if (e.target.value !== 'none') override[e.target.value] = c.index;
+                      onImportFile(null, override);
+                    }}>
+                    {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                  </select>
+                </div>
+              ))}
+            </div>
+
+            {!imp.rows.length ? (
+              <Empty icon="🔍" title="Ürün bulunamadı">
+                Sütun eşlemesini kontrol edin — en azından <b>Marka</b> veya <b>Model</b> sütunu seçili olmalı.
+              </Empty>
+            ) : (
+              <div className="yk-tw" style={{ maxHeight: '46vh', overflowY: 'auto' }}>
+                <table className="yk-t">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 40 }}>
+                        <input type="checkbox"
+                          checked={imp.picked.size === imp.rows.length && imp.rows.length > 0}
+                          onChange={(e) => setImp((s) => ({
+                            ...s,
+                            picked: e.target.checked ? new Set(s.rows.map((r) => r._i)) : new Set(),
+                          }))} />
+                      </th>
+                      <th>Marka</th><th>Model</th><th>Açıklama</th><th>Tip</th>
+                      <th className="num">Fiyat</th><th style={{ width: 90 }}></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {imp.rows.map((r) => (
+                      <tr key={r._i} style={r._exists ? { opacity: .55 } : undefined}>
+                        <td>
+                          <input type="checkbox" checked={imp.picked.has(r._i)}
+                            onChange={(e) => setImp((s) => {
+                              const p = new Set(s.picked);
+                              if (e.target.checked) p.add(r._i); else p.delete(r._i);
+                              return { ...s, picked: p };
+                            })} />
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{r.brand || '—'}</td>
+                        <td style={{ fontWeight: 600 }}>{r.model || '—'}</td>
+                        <td style={{ maxWidth: 320, color: 'var(--yk-muted)' }}>{r.name}</td>
+                        <td>{r.category && <span className="yk-b mu">{r.category}</span>}</td>
+                        <td className="num">{r.list_price === null ? '—' : money(r.list_price, imp.currency)}</td>
+                        <td>{r._exists && <span className="yk-b wn">kütüphanede</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
       </Modal>
 

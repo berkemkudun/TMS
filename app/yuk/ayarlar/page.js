@@ -151,7 +151,7 @@ export default function SettingsPage() {
           <Field label="Yeni projeler bu şablonla açılır">
             <select className="yk-sel" value={templates.find((t) => t.is_default)?.id || ''}
               onChange={async (e) => {
-                try { await setDefaultTemplate(e.target.value); setTemplates(await listTemplates()); toast.show('Varsayılan güncellendi.'); }
+                try { const t = templates.find((x) => x.id === e.target.value); await setDefaultTemplate(e.target.value, t?.kind || 'yuk'); setTemplates(await listTemplates()); toast.show('Varsayılan güncellendi.'); }
                 catch (ex) { toast.show(friendlyError(ex), 'er'); }
               }}>
               {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
