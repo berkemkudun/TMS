@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { Readable, PassThrough } from 'stream';
 import { createClient } from '@supabase/supabase-js';
 import { buildWorkbook } from '../../../../lib/yuk/excelBuild';
 import { defaultSpec } from '../../../../lib/yuk/excelSpec';
@@ -6,36 +7,54 @@ import { extFromMime } from '../../../../lib/yuk/imageSize';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+// Vercel Hobby planında üst sınır 60 sn'dir; Pro'da artırılabilir.
+export const maxDuration = 60;
 
 const db = () => createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://gngruahuxigzpjzswheg.supabase.co',
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_Jx-txLaW3bU20w1vp8dYIQ_VAVoII_4'
 );
 
-const MAX_PHOTO_BYTES = 6 * 1024 * 1024;
+/** Tek bir fotoğraf için üst sınır. */
+const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
+/** Bütün fotoğraflar için toplam bütçe — dosyanın aşırı büyümesini engeller. */
+const PHOTO_BUDGET_BYTES = 24 * 1024 * 1024;
 
-/** Cihaz fotoğraflarını indirir (aynı URL bir kez). */
+/**
+ * Cihaz fotoğraflarını indirir (aynı URL bir kez).
+ * Bütçe aşılırsa kalan fotoğraflar atlanır ve kullanıcı uyarılır.
+ */
 async function fetchPhotos(urls) {
   const map = new Map();
+  const skipped = [];
+  let used = 0;
+
   const uniq = [...new Set(urls.filter(Boolean))];
-  await Promise.all(uniq.map(async (url) => {
+  const results = await Promise.all(uniq.map(async (url) => {
     try {
       const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) return;
+      if (!res.ok) return { url, error: true };
       const len = Number(res.headers.get('content-length') || 0);
-      if (len > MAX_PHOTO_BYTES) return;
+      if (len > MAX_PHOTO_BYTES) return { url, error: true };
       const ab = await res.arrayBuffer();
-      if (ab.byteLength > MAX_PHOTO_BYTES) return;
-      map.set(url, {
+      if (ab.byteLength > MAX_PHOTO_BYTES) return { url, error: true };
+      return {
+        url,
         buffer: Buffer.from(ab),
         ext: extFromMime(res.headers.get('content-type') || '', url),
-      });
+      };
     } catch {
-      /* fotoğrafa ulaşılamazsa satır fotoğrafsız çıkar */
+      return { url, error: true };   // ulaşılamayan fotoğraf satırı boş bırakır
     }
   }));
-  return map;
+
+  for (const r of results) {
+    if (r.error || !r.buffer) { skipped.push(r.url); continue; }
+    if (used + r.buffer.length > PHOTO_BUDGET_BYTES) { skipped.push(r.url); continue; }
+    used += r.buffer.length;
+    map.set(r.url, { buffer: r.buffer, ext: r.ext });
+  }
+  return { map, skipped: skipped.length, bytes: used };
 }
 
 const slug = (s) =>
@@ -78,19 +97,33 @@ export async function POST(req) {
     }
 
     const photos = await fetchPhotos((items || []).map((i) => i.snapshot?.photo_url));
-    const buffer = await buildWorkbook({ project, rooms: rooms || [], items, spec, photos });
+
+    // Çalışma kitabı bellekte tamamlanır; böylece hata olursa akış başlamadan
+    // düzgün bir JSON hatası dönebiliriz.
+    const wb = await buildWorkbook({ project, rooms: rooms || [], items, spec, photos: photos.map });
 
     const stamp = new Date().toISOString().slice(0, 10).split('-').reverse().join('.');
     const filename = `${slug(project.name)}_YUK_LISTESI_${stamp}.xlsx`;
 
-    return new NextResponse(buffer, {
-      headers: {
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        'Content-Disposition': `attachment; filename="${filename}"`,
-        'Content-Length': String(buffer.length),
-        'Cache-Control': 'no-store',
-      },
-    });
+    // Yanıtı akışla gönder: Vercel'in arabellekli yanıtlar için koyduğu
+    // 4,5 MB sınırına takılmadan büyük dosyalar da indirilebilir.
+    const pass = new PassThrough();
+    wb.xlsx.write(pass).then(
+      () => pass.end(),
+      (err) => pass.destroy(err)
+    );
+
+    const headers = {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': 'no-store',
+    };
+    if (photos.skipped) {
+      headers['X-Yuk-Uyari'] = `${photos.skipped} fotograf eklenemedi`;
+      headers['Access-Control-Expose-Headers'] = 'X-Yuk-Uyari';
+    }
+
+    return new NextResponse(Readable.toWeb(pass), { headers });
   } catch (e) {
     return NextResponse.json(
       { error: 'Excel üretilemedi: ' + (e?.message || 'bilinmeyen hata') },

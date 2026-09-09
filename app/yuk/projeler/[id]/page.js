@@ -167,6 +167,7 @@ export default function ProjectDetail() {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || 'Excel üretilemedi');
       }
+      const uyari = res.headers.get('X-Yuk-Uyari');
       const blob = await res.blob();
       const cd = res.headers.get('Content-Disposition') || '';
       const m = cd.match(/filename="?([^"]+)"?/);
@@ -175,7 +176,7 @@ export default function ProjectDetail() {
       a.download = m?.[1] || 'yuk-listesi.xlsx';
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      toast.show('Excel indirildi.');
+      toast.show(uyari ? `Excel indirildi — ${uyari}.` : 'Excel indirildi.', uyari ? 'er' : 'ok');
     } catch (e) {
       toast.show(e.message, 'er');
     } finally { setExporting(false); }

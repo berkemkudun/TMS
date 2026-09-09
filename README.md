@@ -132,3 +132,32 @@ eski projelerin Excel çıktıları bozulmaz.
 
 **Ayarlar → Veri yedeği** ile cihaz kütüphanesi, mahaller, şablonlar ve tüm projeler tek bir
 JSON dosyasına aktarılır; aynı ekrandan geri yüklenir.
+
+## Vercel'e dağıtım
+
+Modül Vercel'in sunucusuz fonksiyon sınırlarına göre ayarlanmıştır:
+
+| Sınır | Nasıl ele alındı |
+|---|---|
+| Fonksiyon süresi (Hobby: 60 sn) | `maxDuration`: Excel üretimi 60 sn, şablon okuma 30 sn |
+| İstek gövdesi 4,5 MB | Şablon yüklemede sınır 4 MB; aşılırsa ne yapılacağını söyleyen Türkçe hata döner |
+| Yanıt gövdesi 4,5 MB (arabellekli) | Excel **akışla** gönderilir (`Transfer-Encoding: chunked`), böylece büyük dosyalar da inebilir |
+| Fonksiyon paketi boyutu | İzlenen paket ~1,7 MB — `exceljs` yalnızca sunucu tarafına giriyor |
+| Dosya sistemi yok | Hiçbir yerde diske yazılmıyor; her şey bellekte ve Supabase Storage'da |
+
+Ek önlemler:
+
+- **Fotoğraflar tarayıcıda küçültülür** (en uzun kenar 1000 px). Böylece hem yükleme
+  hem de Excel çıktısı hafif kalır; 250 KB altındaki görseller olduğu gibi yüklenir.
+- Excel üretilirken fotoğraflar için toplam bütçe uygulanır. Bütçe aşılırsa dosya yine
+  üretilir, atlanan fotoğraf sayısı `X-Yuk-Uyari` başlığıyla bildirilir ve arayüzde uyarı çıkar.
+- Şablon çözümlemesi sırasında hata olursa akış başlamadan **JSON hata** döner;
+  bozuk/yarım dosya inmez.
+
+### Ortam değişkenleri
+
+Yük listesi modülü ek değişken istemez; rapor uygulamasıyla aynı Supabase bağlantısını
+kullanır (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`).
+
+Süre sınırını artırmak isterseniz (çok fotoğraflı büyük projeler için) Vercel'de Pro plana
+geçip `app/api/yuk/export/route.js` içindeki `maxDuration` değerini yükseltebilirsiniz.

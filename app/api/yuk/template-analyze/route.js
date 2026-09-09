@@ -3,9 +3,12 @@ import { analyzeTemplate } from '../../../../lib/yuk/excelAnalyze';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+// Vercel Hobby planında üst sınır 60 sn'dir.
+export const maxDuration = 30;
 
-const MAX_BYTES = 25 * 1024 * 1024;
+// Vercel'de sunucusuz fonksiyonların istek gövdesi 4,5 MB ile sınırlıdır.
+// Sınırın hemen altında kalıp anlaşılır bir hata verebilmek için 4 MB kullanıyoruz.
+const MAX_BYTES = 4 * 1024 * 1024;
 
 export async function POST(req) {
   try {
@@ -15,9 +18,12 @@ export async function POST(req) {
       return NextResponse.json({ error: 'Dosya bulunamadı.' }, { status: 400 });
     }
     if (file.size > MAX_BYTES) {
-      return NextResponse.json(
-        { error: 'Dosya çok büyük (en fazla 25 MB).' }, { status: 413 }
-      );
+      return NextResponse.json({
+        error:
+          `Dosya çok büyük (${(file.size / 1024 / 1024).toFixed(1)} MB). Sunucu en fazla 4 MB kabul ediyor. ` +
+          'Şablon için biçim yeterlidir: dosyanın bir kopyasında satırların çoğunu ve fotoğrafları silip ' +
+          'yalnızca başlık ile birkaç örnek satır bırakarak yükleyin.',
+      }, { status: 413 });
     }
     const name = file.name || 'sablon.xlsx';
     if (!/\.(xlsx|xlsm)$/i.test(name)) {
